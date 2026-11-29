@@ -1,7 +1,11 @@
 name: 同步帖子，从开发环境到生产环境
-run-name: 同步帖子 / ${{ inputs.mode }}
+run-name: 同步帖子 / ${{ github.event_name == 'push' && 'request' || inputs.mode }}
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - .github/spine-content-sync-request.json
   workflow_dispatch:
     inputs:
       mode:
@@ -33,34 +37,68 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
+      SYNC_IMPLEMENTATION_SHA: 0f77714b049352c4cd176b2ac4f1a9d87aacdf20
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PROD_D1_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: 289976272520a38732bef34108585e11
       SPINE_SYNC_PRODUCTION_CONFIRM: 5919ff78-b8fc-46ab-85f0-01fe5e6a41b0
     steps:
-      - name: Check requested mode and require confirmation for production writes
+      - name: Checkout approved request commit
+        if: github.event_name == 'push'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          path: sync-request
+      - name: Validate sync request before accessing D1
+        id: request
         shell: bash
         env:
           MODE: ${{ inputs.mode }}
           CONFIRMATION: ${{ inputs.confirmation }}
         run: |
           set -euo pipefail
-          case "$MODE" in
-            inspect) ;;
-            sync)
-              if [[ "$CONFIRMATION" != "spine-community-db" ]]; then
-                echo "::error::Confirm production writes by entering the exact production D1 name."
-                exit 1
-              fi
-              ;;
-            *) echo "::error::Unknown mode."; exit 1 ;;
-          esac
+          python3 - <<'PY'
+          import json, os, re
+
+          event = os.environ['GITHUB_EVENT_NAME']
+          if event == 'push':
+              with open('sync-request/.github/spine-content-sync-request.json', encoding='utf-8') as request_file:
+                  request = json.load(request_file)
+              expected = {
+                  'source_database_id': '4362537a-5748-4a05-b0c4-219c3db36996',
+                  'destination_database_id': os.environ['SPINE_SYNC_PRODUCTION_CONFIRM'],
+                  'implementation_sha': os.environ['SYNC_IMPLEMENTATION_SHA'],
+                  'authorization': 'owner-approved-recurring-dev-to-prod-content-sync',
+              }
+              if set(request) != {*expected, 'mode', 'request_id'}:
+                  raise SystemExit('Unexpected request fields')
+              if any(request[key] != value for key, value in expected.items()):
+                  raise SystemExit('Unapproved database target, code revision, or authorization')
+              if not isinstance(request['request_id'], str) or not re.fullmatch(r'[A-Za-z0-9_-]{12,80}', request['request_id']):
+                  raise SystemExit('Invalid request ID')
+              mode = request['mode']
+          elif event == 'workflow_dispatch':
+              mode = os.environ['MODE']
+              if mode == 'sync' and os.environ['CONFIRMATION'] != 'spine-community-db':
+                  raise SystemExit('Confirm production writes by entering the exact production D1 name')
+          else:
+              raise SystemExit('Unsupported event')
+          if mode not in ('inspect', 'sync'):
+              raise SystemExit('Unknown mode')
+          if event == 'push':
+              print('Verified Spine request:', request['request_id'], mode)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('mode=' + mode + '\n')
+          PY
       - name: Checkout the last verified sync implementation
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           # Reviewed implementation with per-topic error isolation.
           # Pinning avoids executing future unreviewed feature-branch code with production D1 access.
-          ref: 0f77714b049352c4cd176b2ac4f1a9d87aacdf20
+          ref: ${{ env.SYNC_IMPLEMENTATION_SHA }}
           persist-credentials: false
+      - name: Verify checked-out sync revision
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$SYNC_IMPLEMENTATION_SHA"
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -96,7 +134,7 @@ jobs:
               f.write('First batch: '+json.dumps(stats,ensure_ascii=False)+'\n\n')
           PY
       - name: Record production D1 Time Travel restore bookmark before writing
-        if: inputs.mode == 'sync'
+        if: steps.request.outputs.mode == 'sync'
         shell: bash
         run: |
           set -euo pipefail
@@ -111,7 +149,7 @@ jobs:
           print('Production Time Travel bookmark recorded before writing.')
           PY
       - name: Publish all eligible unsynced threads in idempotent batches
-        if: inputs.mode == 'sync'
+        if: steps.request.outputs.mode == 'sync'
         shell: bash
         env:
           RETRY_TOPIC: ${{ inputs.retry_topic }}
@@ -153,6 +191,4 @@ jobs:
           print('Completed: no eligible unsynced source threads remain.',json.dumps(total,ensure_ascii=False))
           PY
 
-# Permanent manual workflow. The previous one-time successful workflow remains historical.
-# No schedule: production D1 may only be written after a deliberate 'sync' invocation.
-# Existing receipts ensure each topic (and current visible reply tree) is synced only once.
+# ChatGPT submits an explicit request per run. GitHub has no independent schedule.

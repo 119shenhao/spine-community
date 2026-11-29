@@ -1,6 +1,13 @@
 # 固定任务：同步帖子，从开发环境到生产环境
 
-## 当前生效：新版语言校验同步已完成生产验收（2026-11-11，北京时间）
+## 当前执行入口：由 ChatGPT 提交同步请求
+
+- 唯一执行仓库为 `119shenhao/spine-community`。固定任务每轮在 `main` 提交一次 `.github/spine-content-sync-request.json` 更新。该文件变更触发 `.github/workflows/sync-posts.yml` 的新 GitHub Actions 运行；定时频率由原 ChatGPT 任务管理。
+- 请求仅包含 `request_id`、`mode`、`source_database_id`、`destination_database_id`、`implementation_sha`、`authorization`。每轮使用唯一请求 ID。工作流比对独立开发与生产 D1、审核锁定 SHA、生产同步授权。常规运行用 `sync`，只读验收用 `inspect`。
+- 每次运行使用当前 main 工作流声明的审核版本，执行自动测试、只读预检、生产 Time Travel 恢复点、逐篇核验和回执校验。单帖错误隔离；基础设施或不明写入错误中止。按请求提交 SHA 跟踪实际运行并验收批次及最终 `examined=0`，报告 `held`。
+- 保留 GitHub 的手动入口，`sync` 模式要求精确确认 `spine-community-db`。升级同步实现时，先审核新版本并更新工作流锁定 SHA，再由连接器提交该版本的请求。下方旧作业和重跑指引只供历史查阅。
+
+## 历史验收：新版语言校验同步已完成生产验收（2026-11-11，北京时间）
 
 本节覆盖下方旧状态及旧作业入口。**不要重跑旧语言未校验版本的同步作业，也不要把旧 inspect 运行的成功当作新版验收。**
 
