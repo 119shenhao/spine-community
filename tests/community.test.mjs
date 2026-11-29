@@ -444,7 +444,7 @@ test('production sync maps arbitrary published topic/reply authors to Unknown Us
  assert.equal(DB.db.prepare('SELECT reply_count FROM topics WHERE id=?').get(topic.id).reply_count,4);
  assert.equal(DB.db.prepare('PRAGMA foreign_key_check').all().length,0);
  const wrong={...all[2],kind:'unsupported'};
- assert.throws(()=>buildInserts(topic,[wrong],[],fingerprint(topic.title,topic.body)),/Unsupported source comment kind/);
+ assert.throws(()=>buildInserts(topic,[wrong],[],fingerprint(topic.title,topic.body)),{message:'unsupported_reply_kind'});
 });
 
 
