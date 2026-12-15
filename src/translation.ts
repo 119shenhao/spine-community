@@ -21,16 +21,10 @@ function azureSourceLocale(locale:string) {
   return code.split('-')[0];
 }
 
-function verifiedFreeTierAt(env:Env) {
-  const verifiedAt=Math.floor(Date.parse(env.TRANSLATOR_F0_VERIFIED_AT||'')/1000);
-  return Number.isFinite(verifiedAt)&&verifiedAt<=now()&&now()-verifiedAt<31*86400?verifiedAt:null;
-}
-
 export function translationSetup(env:Env) {
   return {
     workerEnabled:env.TRANSLATION_ENABLED==='true',
     keyConfigured:Boolean(env.TRANSLATOR_KEY),
-    freeTierVerified:verifiedFreeTierAt(env)!==null,
     regionConfigured:Boolean(env.TRANSLATOR_REGION),
     customEndpointConfigured:Boolean(env.TRANSLATOR_ENDPOINT)
   };
@@ -38,8 +32,6 @@ export function translationSetup(env:Env) {
 
 function azureConfiguration(env:Env) {
   if(env.TRANSLATION_ENABLED!=='true'||!env.TRANSLATOR_KEY)return null;
-  const verifiedAt=verifiedFreeTierAt(env);
-  if(verifiedAt===null)return null;
   let endpoint:URL;
   try{endpoint=new URL(env.TRANSLATOR_ENDPOINT||AZURE_ENDPOINT);}catch{return null;}
   const global=endpoint.origin===AZURE_ENDPOINT&&endpoint.pathname==='/';
@@ -55,7 +47,7 @@ function azureConfiguration(env:Env) {
   url.searchParams.set('profanityAction','NoAction');
   const headers:Record<string,string>={'content-type':'application/json','Ocp-Apim-Subscription-Key':env.TRANSLATOR_KEY};
   if(env.TRANSLATOR_REGION)headers['Ocp-Apim-Subscription-Region']=env.TRANSLATOR_REGION;
-  return {url,headers,verifiedAt};
+  return {url,headers};
 }
 export const translationConfigured=(env:Env)=>Boolean(azureConfiguration(env));
 
@@ -156,20 +148,16 @@ export async function translationBudgetStatus(env:Env) {
   const daily=selected.azure.daily;
   const monthly=selected.azure.monthly;
   const budget=await one(env.DB,`SELECT day_utc,month_utc,day_chars,month_chars,
-    cooldown_until,provider_blocked_at FROM translation_budget WHERE id=1`);
+    cooldown_until FROM translation_budget WHERE id=1`);
   const rolling=await one(env.DB,`SELECT COALESCE(sum(characters),0) AS chars
     FROM translation_usage_daily WHERE provider='azure' AND day_utc>=date(?,'-31 day')`,day);
   const dayUsed=budget?.day_utc===day?Number(budget.day_chars)||0:0;
   const monthUsed=budget?.month_utc===month?Number(budget.month_chars)||0:0;
   const rollingUsed=Number(rolling?.chars)||0;
-  const verifiedAt=verifiedFreeTierAt(env);
   const cooldownUntil=Number(budget?.cooldown_until)||0;
-  const blockedAt=Number(budget?.provider_blocked_at)||0;
   const disabled=await one(env.DB,`SELECT value FROM settings WHERE key='translation_enabled'`);
   const checks={
     translationEnabled:disabled?.value==='true'&&selected.activeProvider==='azure',
-    freeTierVerified:verifiedAt!==null,
-    providerNotBlocked:verifiedAt!==null&&blockedAt<verifiedAt,
     cooldownElapsed:cooldownUntil<=time,
     dailyRemaining:daily-dayUsed,
     monthlyRemaining:monthly-monthUsed,
@@ -177,8 +165,6 @@ export async function translationBudgetStatus(env:Env) {
   };
   const blockers=[
     ...(!checks.translationEnabled?['translation_disabled']:[]),
-    ...(!checks.freeTierVerified?['free_tier_not_verified']:[]),
-    ...(!checks.providerNotBlocked?['provider_blocked']:[]),
     ...(!checks.cooldownElapsed?['provider_cooldown']:[]),
     ...(checks.dailyRemaining<=0?['daily_limit_reached']:[]),
     ...(checks.monthlyRemaining<=0?['monthly_limit_reached']:[]),
@@ -190,9 +176,7 @@ export async function translationBudgetStatus(env:Env) {
     daily:{limit:daily,reserved:dayUsed,remaining:Math.max(0,daily-dayUsed)},
     monthly:{limit:monthly,reserved:monthUsed,remaining:Math.max(0,monthly-monthUsed)},
     rolling31Day:{limit:monthly,recorded:rollingUsed,remaining:Math.max(0,monthly-rollingUsed)},
-    provider:{freeTierVerified:verifiedAt!==null,
-      blockedSinceVerification:verifiedAt!==null&&blockedAt>=verifiedAt,
-      cooldownActive:cooldownUntil>time,cooldownUntilUTC:cooldownUntil>time?
+    provider:{cooldownActive:cooldownUntil>time,cooldownUntilUTC:cooldownUntil>time?
         new Date(cooldownUntil*1000).toISOString():null},
     translationEnabled:checks.translationEnabled,
     blockers
@@ -280,13 +264,13 @@ async function generate(env:Env,entry:Item,row:Row,locale:string,config:Settings
       const reservation=await one(db,`UPDATE translation_budget SET day_utc=?,month_utc=?,
         day_chars=(CASE WHEN day_utc=? THEN day_chars ELSE 0 END)+?,
         month_chars=(CASE WHEN month_utc=? THEN month_chars ELSE 0 END)+?,reservation_chars=?
-        WHERE id=1 AND day_utc<=? AND date('now')=? AND cooldown_until<=unixepoch() AND provider_blocked_at<?
+        WHERE id=1 AND day_utc<=? AND date('now')=? AND cooldown_until<=unixepoch()
           AND (CASE WHEN day_utc=? THEN day_chars ELSE 0 END)+?<=?
           AND (CASE WHEN month_utc=? THEN month_chars ELSE 0 END)+?<=?
           AND COALESCE((SELECT sum(characters) FROM translation_usage_daily WHERE provider='azure' AND day_utc>=date(?,'-31 day')),0)+?<=?
           AND (SELECT value FROM settings WHERE key='translation_enabled')='true'
           AND ${validLease} AND EXISTS(${currentSql}) RETURNING id`,day,month,day,chars,month,chars,chars,
-        day,day,config.verifiedAt,day,chars,daily,month,chars,monthly,day,chars,monthly,...lease,c.id,version);
+        day,day,day,chars,daily,month,chars,monthly,day,chars,monthly,...lease,c.id,version);
       if(!reservation)return result('translation_quota_reached');
       const url=new URL(config.url);
       if(!needsAutoDetection)url.searchParams.set('from',azureSourceLocale(source));
@@ -299,8 +283,9 @@ async function generate(env:Env,entry:Item,row:Row,locale:string,config:Settings
           WHERE provider='azure' AND day_utc=?`,Number(metered),day).run();
       }
       if(response.status===401||response.status===403||Number(metered)>chars){
-        await stmt(db,'UPDATE translation_budget SET provider_blocked_at=max(provider_blocked_at,unixepoch()) WHERE id=1').run();
-        return result('translation_provider_paused');
+        // Match Gambling: transient provider failures cool down, never permanently lock.
+        await stmt(db,'UPDATE translation_budget SET cooldown_until=max(cooldown_until,unixepoch()+300) WHERE id=1').run();
+        retryAfter=300;return result('translation_unavailable');
       }
       if(response.status===429||response.status>=500){
         const seconds=Math.min(3600,Math.max(60,Number(response.headers.get('retry-after'))||0));

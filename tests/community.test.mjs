@@ -206,7 +206,7 @@ test('translation quota diagnostics are read-only and owner-only',async()=>{
  assert.deepEqual(budget.rolling31Day,{limit:300,recorded:250,remaining:50});
  assert(budget.blockers.includes('daily_limit_reached'));
  assert.equal(budget.provider.cooldownActive,false);
- assert.equal(budget.provider.blockedSinceVerification,false);
+ assert.equal('blockedSinceVerification' in budget.provider,false);
  assert.equal(DB.db.prepare('SELECT day_chars FROM translation_budget WHERE id=1').get().day_chars,100);
 });
 
@@ -2346,7 +2346,7 @@ test('concurrent readers dedupe across isolates and reserve the global budget at
  assert.equal(requests,1);
 });
 
-test('free-only attestation, rolling budget and provider failures fail closed with usable cached translations',async t=>{
+test('expired legacy attestation and lock are ignored; rolling quota and bounded provider cooldown preserve cached translations',async t=>{
  const {call,env,DB,topic}=await fixture();
  mockTranslator(env,DB);
  const ids=await Promise.all([topic('First','The first fictional source.'),topic('Second','The second fictional source.'),topic('Third','The third fictional source.')]);
@@ -2360,10 +2360,13 @@ test('free-only attestation, rolling budget and provider failures fail closed wi
  env.TRANSLATOR_ENDPOINT='https://example.invalid/translate';
  assert.equal((await run(ids[0])).reason,'translation_not_configured');
  delete env.TRANSLATOR_ENDPOINT;
- env.TRANSLATOR_F0_VERIFIED_AT=new Date(Date.now()-32*86400000).toISOString();
- assert.equal((await run(ids[0])).reason,'translation_not_configured');
  assert.equal(requests,0);
  mockTranslator(env,DB,{TRANSLATION_MONTHLY_LIMIT:'200000'});
+ env.TRANSLATOR_F0_VERIFIED_AT=new Date(Date.now()-32*86400000).toISOString();
+ DB.db.exec('UPDATE translation_budget SET provider_blocked_at=unixepoch()');
+ const budget=(await call('/api/admin/translation-budget','GET',undefined,'admin')).data;
+ assert(!budget.blockers.includes('free_tier_not_verified'));
+ assert(!budget.blockers.includes('provider_blocked'));
  DB.db.exec("INSERT INTO translation_usage_daily(provider,day_utc,characters,requests) VALUES('azure',date('now','-31 day'),199999,1)");
  assert.equal((await run(ids[0])).reason,'translation_quota_reached');
  DB.db.exec("UPDATE translation_usage_daily SET day_utc=date('now','-32 day')");
@@ -2373,10 +2376,16 @@ test('free-only attestation, rolling budget and provider failures fail closed wi
  assert.equal((await run(ids[2])).reason,'translation_quota_reached');
  DB.db.exec('UPDATE translation_budget SET cooldown_until=0');
  code=403;
- assert.equal((await run(ids[2])).reason,'translation_provider_paused');
+ assert.equal((await run(ids[2])).reason,'translation_unavailable');
+ assert(DB.db.prepare('SELECT cooldown_until FROM translation_budget WHERE id=1').get().cooldown_until>=Math.floor(Date.now()/1000)+295);
  assert.equal((await run(ids[0])).translated,true);
  assert.equal((await run(ids[2])).reason,'translation_quota_reached');
  assert.equal(requests,3);
+ DB.db.exec('UPDATE translation_budget SET cooldown_until=0');
+ code=200;
+ const recovery=await topic('Recovery','A fresh fictional source after cooldown.');
+ assert.equal((await run(recovery)).translated,true);
+ assert.equal(requests,4);
 });
 
 test('only public text can reach Azure, and progress teasers translate their displayed excerpt',async t=>{
