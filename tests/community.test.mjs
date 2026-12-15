@@ -2387,13 +2387,15 @@ test('expired legacy attestation and lock are ignored; rolling quota and bounded
  assert.equal((await run(ids[2])).reason,'translation_unavailable');
  assert(DB.db.prepare('SELECT cooldown_until FROM translation_budget WHERE id=1').get().cooldown_until>=Math.floor(Date.now()/1000)+295);
  assert.equal((await run(ids[0])).translated,true);
- assert.equal((await run(ids[2])).reason,'translation_quota_reached');
- assert.equal(requests,3);
- DB.db.exec('UPDATE translation_budget SET cooldown_until=0');
- code=200;
+ assert.equal((await run(ids[2])).reason,'translation_in_progress');
  const recovery=await topic('Recovery','A fresh fictional source after cooldown.');
+ assert.equal((await run(recovery)).reason,'translation_quota_reached');
+ assert.equal(requests,3);
+ DB.db.exec('UPDATE translation_budget SET cooldown_until=0; UPDATE translation_jobs SET expires_at=unixepoch()-1');
+ code=200;
+ assert.equal((await run(ids[2])).translated,true);
  assert.equal((await run(recovery)).translated,true);
- assert.equal(requests,4);
+ assert.equal(requests,5);
 });
 
 test('only public text can reach Azure, and progress teasers translate their displayed excerpt',async t=>{
