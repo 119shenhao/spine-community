@@ -8,3 +8,8 @@
 - 开发 npm run verify、Wrangler dry-run、版本化前端检查及 Cloudflare Preview 构建已通过。完整工作流与线上页面验收见 [CI](https://github.com/119shenhao/spine-community/actions/runs/49986677056) 和 [Preview health](https://github.com/119shenhao/spine-community/actions/runs/49986677171)；真实旧安卓设备仍需复测。
 - 无 SQL 或运行配置变更，不执行生产 D1 迁移或数据写入，不改采集/同步、身份中心、额度或 R2 数据。可通过恢复发布前应用版本回滚，不需要恢复数据库。
 - 生产构建与实际部署以对应提交的 Cloudflare 和 GitHub 回执为准。
+
+
+### 2026-12-17 翻译显示回归修复
+- 实际页面绑定误将节点集合选择改为单节点，异常被兜底吞掉，导致原文可读但缓存译文及自动翻译没有正常渲染。恢复 querySelectorAll 并明确转成数组，保留旧 WebView 超时兼容和原文兜底。
+- 新增真实 app 绑定函数回归：多条缓存译文与未缓存可见帖子均须完成渲染，缓存命中不重复发起翻译。开发测试已通过，生产部署及真机复测以实际结果为准。
