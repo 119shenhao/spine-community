@@ -1,3 +1,4 @@
+import {timeoutSignal} from './timeout-signal.js';
 const HOSTS={
  preview:'https://spine-data-dev.nbn369.com',
  production:'https://spine-data.nbn369.com'
@@ -16,7 +17,7 @@ export function publicContentReader(health,user,api,fetcher=fetch,locale=null) {
   const comments=[...(data.comments||[]),...(data.progress||[])];
   const commentRefs=new Map(comments.map(row=>[row.id,row]));
   const ref=row=>[row.id,row.status||'published',row.content_version];
-  const state=await api('/api/public-content/viewer',{method:'POST',signal:AbortSignal.timeout(2500),
+  const state=await api('/api/public-content/viewer',{method:'POST',signal:timeoutSignal(2500),
    body:JSON.stringify({page:key,version,topics:topics.map(ref),comments:[...commentRefs.values()].map(ref)})});
   if(state.useWorker||!Array.isArray(state.topics)||!Array.isArray(state.comments))return false;
   const add=(rows,flags)=>{
@@ -44,7 +45,7 @@ export function publicContentReader(health,user,api,fetcher=fetch,locale=null) {
   const url=base+'/i18n/'+encodeURIComponent(locale)+'/'+key;
   try {
    const response=await fetcher(url,{credentials:'omit',referrerPolicy:'no-referrer',
-     redirect:'error',signal:AbortSignal.timeout(4500)});
+     redirect:'error',signal:timeoutSignal(4500)});
    if(!response.ok)return;
    const translated=await response.json();
    if(translated.schemaVersion!==1||translated.translationLayout!=='separate-v1'||
@@ -78,7 +79,7 @@ export function publicContentReader(health,user,api,fetcher=fetch,locale=null) {
   let envelope;
   try{
    const response=await fetcher(base+'/'+key,{credentials:'omit',referrerPolicy:'no-referrer',
-    redirect:'error',signal:AbortSignal.timeout(4500)});
+    redirect:'error',signal:timeoutSignal(4500)});
    if(!response.ok)throw Object.assign(contentError(response.status===404?404:503),{missing:response.status===404});
    envelope=await response.json();
    if(envelope.schemaVersion!==1||!Number.isSafeInteger(envelope.contentVersion))throw contentError(503);

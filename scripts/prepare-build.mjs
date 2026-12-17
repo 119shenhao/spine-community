@@ -7,7 +7,7 @@ const expectedBranch='feature/v1-community-build-20261106';
 function run(args,capture=false){const r=spawnSync(process.execPath,args,{encoding:'utf8',stdio:capture?'pipe':'inherit',env:process.env});if(r.status!==0)throw new Error('Preview preparation failed. Inspect Cloudflare build logs; no production migration was attempted.');return r.stdout;}
 // Unit/integration checks are local, with fictional in-memory data only.
 run(['node_modules/typescript/bin/tsc','--noEmit']);
-run(['--test','tests/community.test.mjs']);
+run(['--test','tests/community.test.mjs','tests/translation-browser.test.mjs']);
 if(process.env.WORKERS_CI==='1'&&process.env.WORKERS_CI_BRANCH===expectedBranch){
  const cfg=JSON.parse(readFileSync('wrangler.preview-migrations.jsonc','utf8'));
  const main=JSON.parse(readFileSync('wrangler.jsonc','utf8'));
