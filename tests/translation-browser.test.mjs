@@ -112,3 +112,44 @@ test('page rendering never awaits optional translation cache checks',async()=>{
  assert.doesNotMatch(app,/await translations\.prime\(/);
  assert.equal((app.match(/void translations\.prime\(/g)||[]).length,6);
 });
+
+test('actual app translation binding renders every cached card and automatically translates uncached cards',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const {runInNewContext}=await import('node:vm');
+ const app=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
+ const start=app.indexOf('function translateVisible(n){');
+ const end=app.indexOf('\n}',start)+2;
+ assert.ok(start>=0&&end>start,'app translation binding must exist');
+ const binding=app.slice(start,end);
+ const oldIO=globalThis.IntersectionObserver,oldWidth=globalThis.innerWidth,oldHeight=globalThis.innerHeight;
+ globalThis.innerWidth=1000;globalThis.innerHeight=1000;
+ globalThis.IntersectionObserver=class{
+  constructor(cb){this.cb=cb;}
+  observe(target){this.cb([{target,isIntersecting:true}]);}
+  disconnect(){}
+ };
+ let view;
+ try{
+  let generated=0;const displayed=new Map();
+  view=translationView('zh-CN',{configured:true,hasCache:true,direct:true,
+   request:async({items,generate})=>{
+    if(generate)generated+=items.length;
+    return {items:items.map(()=>generate?{translated:true,title:'自动翻译标题',body:'自动翻译正文',provider:'azure'}:{translated:false,reason:'translation_cache_miss'})};
+   },render:(node,state)=>displayed.set(node.dataset.translation,state.result.body)});
+  const rows=[0,1,2,3].map(i=>({id:'post-'+i,body:'English original',source_lang:'en',source_lang_mode:'manual',content_version:1,status:'published',
+   ...(i<2?{translations:{'zh-CN':{title:'缓存标题',body:'缓存正文',provider:'azure',sourceVersion:1,summaryRevision:2}}}:{})}));
+  view.markPage({projectionKey:'feeds/latest/page-1.json',topics:rows});
+  const checking=view.prime(rows.map(row=>['topic',row,'summary']));
+  const nodes=rows.map(row=>({dataset:{translation:view.item('topic',row,'summary').key},isConnected:true,parentElement:{getBoundingClientRect:()=>({top:10,bottom:100,left:0,right:300})}}));
+  let queried=0;
+  runInNewContext(binding+'\ntranslateVisible(7);',{sequence:7,translations:view,document:{querySelectorAll(selector){assert.equal(selector,'[data-translation]');queried++;return nodes;}}});
+  assert.equal(queried,1,'must select all translation nodes, not one node');
+  await checking;
+  assert.equal(displayed.get(nodes[0].dataset.translation),'缓存正文');
+  assert.equal(displayed.get(nodes[1].dataset.translation),'缓存正文');
+  for(let i=0;i<60&&displayed.size<4;i++)await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(displayed.get(nodes[2].dataset.translation),'自动翻译正文');
+  assert.equal(displayed.get(nodes[3].dataset.translation),'自动翻译正文');
+  assert.equal(generated,2,'only uncached visible cards need translation');
+ }finally{view?.close();globalThis.IntersectionObserver=oldIO;globalThis.innerWidth=oldWidth;globalThis.innerHeight=oldHeight;}
+});
