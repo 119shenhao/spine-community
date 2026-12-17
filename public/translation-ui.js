@@ -1,3 +1,4 @@
+import {timeoutSignal} from './timeout-signal.js';
 // The browser renders translations and decrypts public projection payloads only
 // after the Worker authorizes the current original version. It never calls Azure.
 const keyOf=({type,id,version,scope})=>[type,id,version,scope].join(':');
@@ -82,7 +83,7 @@ export function translationView(locale,{request,configured,hasCache,direct,rende
  function enqueue(state) {
   if(closed||state.finished||(!configured&&state.checked))return;
   queue.add(state);
-  if(!timer)timer=setTimeout(flush,35);
+  if(!timer)timer=setTimeout(()=>{void flush().catch(()=>{});},35);
  }
  async function flush() {
   timer=null;
@@ -110,21 +111,21 @@ export function translationView(locale,{request,configured,hasCache,direct,rende
   async prime(candidates){
    const states=[...new Set(candidates.map(([type,row,scope])=>item(type,row,scope)).filter(state=>state&&!state.checked))].slice(0,8);
    if(!states.length||!(hasCache||states.some(state=>state.entry.token)))return;
-   if(direct){
-    // Do not block first paint. Missing/stale locale objects may still have
-    // a valid D1 translation from before the CDN format migration.
-    const checking=load(states,false,AbortSignal.timeout(1200));
-    for(const state of states)cacheChecks.set(state,checking);
-    return;
-   }
-   await load(states,false,AbortSignal.timeout(450));
+   // Cache checks are optional enhancements: never delay original content.
+   // Visible translation generation waits for the same check, avoiding duplicates.
+   const checking=load(states,false,timeoutSignal(direct?1200:450)).catch(()=>{});
+   for(const state of states)cacheChecks.set(state,checking);
+   // Preserve the awaitable cache-check contract for non-UI consumers.
+   // Page rendering starts the check without awaiting it.
+   if(!direct)await checking;
   },
   item,
   observe(nodes){
    if(closed)return;
    observer?.disconnect();
    for(const state of entries.values())for(const node of state.nodes)if(!node.isConnected)state.nodes.delete(node);
-   observer=new IntersectionObserver(changes=>{
+   if(typeof IntersectionObserver!=='function')return;
+  observer=new IntersectionObserver(changes=>{
     for(const change of changes){
      if(!change.isIntersecting)continue;
      for(const state of views.get(change.target)||[])enqueue(state);
